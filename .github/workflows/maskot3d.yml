@@ -21,6 +21,7 @@ jobs:
           android {
             namespace 'com.maskot'
             compileSdk 34
+            signingConfigs { debug { storeFile file('maskot.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }
             defaultConfig { applicationId 'com.maskot'; minSdk 26; targetSdk 33; versionCode 1; versionName '1.0' }
           }
           EOF
@@ -46,36 +47,25 @@ jobs:
           package com.maskot;
           import android.app.Activity;
           import android.content.Intent;
+          import android.database.Cursor;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.provider.OpenableColumns;
           import android.provider.Settings;
           import android.view.Gravity;
           import android.widget.*;
+          import java.io.*;
 
           public class MainActivity extends Activity {
+            LinearLayout list;
+
             protected void onCreate(Bundle b) {
               super.onCreate(b);
               LinearLayout l = new LinearLayout(this);
               l.setOrientation(LinearLayout.VERTICAL);
-              l.setGravity(Gravity.CENTER);
-              Switch power = new Switch(this); power.setText("Maskot açık  ");
+              l.setPadding(32, 32, 32, 32);
+              Switch power = new Switch(this); power.setText("Maskot açık");
               power.setChecked(MascotService.me != null);
-              Button pick = new Button(this); pick.setText("Karakter seç");
-              pick.setOnClickListener(v -> startActivityForResult(
-                  new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 1));
-              EditText key = new EditText(this); key.setHint("Gemini API anahtarı (18+, isteğe bağlı)");
-              key.setSingleLine();
-              key.setText(getSharedPreferences("m", 0).getString("key", ""));
-              Button save = new Button(this); save.setText("Anahtarı kaydet");
-              save.setOnClickListener(v -> getSharedPreferences("m", 0).edit()
-                  .putString("key", key.getText().toString().trim()).apply());
-              Button pick2 = new Button(this); pick2.setText("İkinci poz seç (göz/kol)");
-              pick2.setOnClickListener(v -> startActivityForResult(
-                  new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 2));
-              Button pick3 = new Button(this); pick3.setText("3D model seç (.vrm)");
-              pick3.setOnClickListener(v -> startActivityForResult(
-                  new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 3));
-              l.addView(pick3); l.addView(pick); l.addView(pick2); l.addView(key); l.addView(save);
               power.setOnCheckedChangeListener((v, on) -> {
                 if (!on) {
                   stopService(new Intent(this, MascotService.class));
@@ -88,7 +78,6 @@ jobs:
                 }
               });
               TextView label = new TextView(this); label.setText("Boyut");
-              label.setGravity(Gravity.CENTER);
               SeekBar size = new SeekBar(this);
               size.setMax(150);
               size.setProgress(getSharedPreferences("m", 0).getInt("size", 100) - 50);
@@ -100,21 +89,97 @@ jobs:
                 public void onStartTrackingTouch(SeekBar bar) {}
                 public void onStopTrackingTouch(SeekBar bar) {}
               });
-              l.addView(power);
-              l.addView(label); l.addView(size, new LinearLayout.LayoutParams(-1, -2));
-              setContentView(l);
+              Button add = new Button(this); add.setText("+ Karakter ekle (.vrm veya resim)");
+              add.setOnClickListener(v -> pick(1));
+              Button pose = new Button(this); pose.setText("Resim için ikinci poz seç");
+              pose.setOnClickListener(v -> pick(2));
+              TextView title = new TextView(this); title.setText("Karakterlerim (dokun: seç, basılı tut: sil)");
+              list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
+              EditText key = new EditText(this); key.setHint("Gemini API anahtarı (18+, isteğe bağlı)");
+              key.setSingleLine();
+              key.setText(getSharedPreferences("m", 0).getString("key", ""));
+              Button save = new Button(this); save.setText("Anahtarı kaydet");
+              save.setOnClickListener(v -> getSharedPreferences("m", 0).edit()
+                  .putString("key", key.getText().toString().trim()).apply());
+              l.addView(power); l.addView(label); l.addView(size, new LinearLayout.LayoutParams(-1, -2));
+              l.addView(title); l.addView(list); l.addView(add); l.addView(pose);
+              l.addView(key); l.addView(save);
+              ScrollView scroll = new ScrollView(this); scroll.addView(l);
+              setContentView(scroll);
+              refresh();
+            }
+
+            void pick(int req) {
+              startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                  .addCategory(Intent.CATEGORY_OPENABLE).setType(req == 2 ? "image/*" : "*/*"), req);
+            }
+
+            File folder() {
+              File f = new File(getFilesDir(), "chars");
+              f.mkdirs();
+              return f;
+            }
+
+            void refresh() {
+              list.removeAllViews();
+              String chosen = getSharedPreferences("m", 0).getString("char", "");
+              for (File f : folder().listFiles()) {
+                Button b = new Button(this);
+                b.setAllCaps(false);
+                b.setText((f.getName().equals(chosen) ? "✓ " : "") + f.getName());
+                b.setOnClickListener(v -> choose(f));
+                b.setOnLongClickListener(v -> {
+                  new android.app.AlertDialog.Builder(this).setMessage(f.getName() + " silinsin mi?")
+                      .setPositiveButton("Sil", (d, w) -> { f.delete(); refresh(); })
+                      .setNegativeButton("Vazgeç", null).show();
+                  return true;
+                });
+                list.addView(b);
+              }
+            }
+
+            void choose(File f) {
+              boolean model = f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".vrm");
+              deleteFile("model.vrm"); deleteFile("girl.img"); deleteFile("girl2.img");
+              try (InputStream in = new FileInputStream(f)) {
+                copy(in, openFileOutput(model ? "model.vrm" : "girl.img", 0));
+              } catch (IOException e) {
+                Toast.makeText(this, "Karakter açılamadı", Toast.LENGTH_SHORT).show();
+                return;
+              }
+              getSharedPreferences("m", 0).edit().putString("char", f.getName()).apply();
+              if (MascotService.me != null) startForegroundService(new Intent(this, MascotService.class));
+              refresh();
+            }
+
+            static void copy(InputStream in, OutputStream target) throws IOException {
+              try (OutputStream out = target) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+              }
             }
 
             protected void onActivityResult(int req, int res, Intent data) {
               if (res != RESULT_OK || data == null) return;
-              try (java.io.InputStream in = getContentResolver().openInputStream(data.getData());
-                   java.io.OutputStream out = openFileOutput(req == 3 ? "model.vrm" : req == 2 ? "girl2.img" : "girl.img", 0)) {
-                byte[] buf = new byte[8192];
-                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-                if (req == 1) { deleteFile("girl2.img"); deleteFile("model.vrm"); }
-                Toast.makeText(this, "Seçildi, maskotu kapatıp aç", Toast.LENGTH_SHORT).show();
-              } catch (Exception e) {
-                Toast.makeText(this, "Resim açılamadı", Toast.LENGTH_SHORT).show();
+              Uri uri = data.getData();
+              String name = "karakter";
+              try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                  int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                  if (i >= 0) name = c.getString(i).replace('/', '_');
+                }
+              }
+              try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (req == 2) {
+                  copy(in, openFileOutput("girl2.img", 0));
+                  if (MascotService.me != null) startForegroundService(new Intent(this, MascotService.class));
+                } else {
+                  File f = new File(folder(), name);
+                  copy(in, new FileOutputStream(f));
+                  choose(f);
+                }
+              } catch (IOException e) {
+                Toast.makeText(this, "Dosya açılamadı", Toast.LENGTH_SHORT).show();
               }
             }
           }
@@ -134,7 +199,9 @@ jobs:
             // Ekran görüntüsündeki (1080x2436) oturma noktaları
             static final int[][] SPOTS = {{290,236},{665,778},{913,778},{190,1082},{392,1082},
                 {665,1048},{913,1048},{665,1318},{540,1628},{170,2180},{910,2180}};
-            static final String[] LINES = {"Hehe!", "Merhaba~", "Gıdıklanıyorum!", "Ne yapıyorsun?", "Buradayım!"};
+            static final String[] LINES = {"Hehe!", "Merhaba~", "Canım sıkıldı...", "Benimle konuşsana!",
+                "Acıktım galiba", "Bak dans ediyorum!", "Yine mi telefon?", "Su içtin mi?", "Şşt, buradayım!",
+                "Bugün nasılsın?", "Yoruldum yürümekten", "Beni büyütsene!", "Hmm...", "Oyun mu oynasak?"};
             final Handler handler = new Handler(Looper.getMainLooper());
             final Random random = new Random();
             WindowManager wm;
@@ -142,7 +209,9 @@ jobs:
             Girl girl;
             android.widget.FrameLayout box;
             android.webkit.WebView web;
-            boolean faceLeft, sitting;
+            boolean faceLeft, sitting, lying;
+            String move = "walk";
+            long danceUntil, pressed;
             String sent = "";
 
             java.io.InputStream open(String name) throws java.io.IOException {
@@ -172,7 +241,8 @@ jobs:
 
             void sync() {
               if (web == null) return;
-              String state = girl.sleeping ? "sleep" : girl.jumping ? "jump" : girl.walking ? "walk"
+              String state = SystemClock.uptimeMillis() < danceUntil ? "dance" : girl.dragging ? "held" : girl.sleeping ? "sleep" : girl.jumping ? "jump" : girl.walking ? move
+                  : lying ? "lie"
                   : sitting && !girl.dragging ? "sit" : "idle";
               String call = "window.setState&&setState('" + state + "'," + (faceLeft ? -1 : 1) + ")";
               long now = SystemClock.uptimeMillis();
@@ -236,12 +306,22 @@ jobs:
               jumpTo(from, y);
               handler.postDelayed(() -> {
                 if (keyboard || girl.dragging || girl.sleeping || Math.abs(p.y - y) > 5) return;
-                girl.walking = true;
                 sitting = false;
                 faceLeft = to < p.x;
+                int style = random.nextInt(4);
+                if (style == 3) {
+                  lying = true;
+                  girl.invalidate();
+                  if (random.nextBoolean()) speak("Biraz uzanayım~");
+                  return;
+                }
+                girl.walking = true;
+                move = style == 0 ? "walk" : style == 1 ? "run" : "slide";
+                if (style == 2) speak("Vuuuu!");
                 jump = ValueAnimator.ofInt(p.x, to);
-                jump.setDuration(3500);
-                jump.setInterpolator(new android.view.animation.LinearInterpolator());
+                jump.setDuration(style == 0 ? 3500 : style == 1 ? 1300 : 1600);
+                jump.setInterpolator(style == 2 ? new android.view.animation.DecelerateInterpolator()
+                    : new android.view.animation.LinearInterpolator());
                 jump.addUpdateListener(a -> {
                   p.x = (int) a.getAnimatedValue();
                   wm.updateViewLayout(box, p);
@@ -321,7 +401,7 @@ jobs:
               public void run() {
                 DisplayMetrics m = screen();
                 long wait = 5000;
-                girl.sleeping = girl.walking = false;
+                girl.sleeping = girl.walking = lying = false;
                 int mood = random.nextInt(8);
                 if (keyboard) {
                   wait = 1000;
@@ -332,11 +412,11 @@ jobs:
                 } else if (mood == 0) {
                   girl.sleeping = true;
                   wait = 15000;
-                } else if (mood <= 3 && !lines.isEmpty()) {
+                } else if (mood <= 4 && !lines.isEmpty()) {
                   int[] line = lines.get(random.nextInt(lines.size()));
                   walk(line[0] - h, line[1], line[2] - w);
                   wait = 8000;
-                } else if (mood <= 3 && spots.isEmpty()) {
+                } else if (mood <= 4 && spots.isEmpty()) {
                   int[] path = PATHS[random.nextInt(PATHS.length)];
                   int left = path[1] * m.widthPixels / 1080, right = path[2] * m.widthPixels / 1080 - w;
                   walk(path[0] * m.heightPixels / 2436 - h, left, right);
@@ -354,13 +434,19 @@ jobs:
                   jumpTo(x - w / 2, y - h * 82 / 100);
                   sitting = true;
                 }
+                if (!girl.sleeping && random.nextInt(3) == 0) {
+                  int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+                  String time = hour < 5 ? "Hâlâ uyumadın mı?" : hour < 11 ? "Günaydın!"
+                      : hour >= 22 ? "Uyku vakti..." : null;
+                  speak(time != null && random.nextInt(3) == 0 ? time : LINES[random.nextInt(LINES.length)]);
+                }
                 handler.postDelayed(this, wait);
               }
             };
 
             void jumpTo(int x, int y) {
               if (girl.dragging || (p.x == x && p.y == y)) return;
-              sitting = false;
+              sitting = lying = false;
               if (x != p.x) faceLeft = x < p.x;
               final int fromX = p.x, fromY = p.y;
               jump = ValueAnimator.ofFloat(0, 1);
@@ -500,7 +586,8 @@ jobs:
                   case MotionEvent.ACTION_DOWN:
                     if (jump != null) jump.cancel();
                     jumping = walking = sleeping = false; dragging = true;
-                    sitting = false;
+                    sitting = lying = false;
+                    pressed = SystemClock.uptimeMillis();
                     downX = e.getRawX(); downY = e.getRawY();
                     startX = p.x; startY = p.y;
                     break;
@@ -513,8 +600,16 @@ jobs:
                   case MotionEvent.ACTION_CANCEL:
                     dragging = false;
                     if (Math.hypot(e.getRawX() - downX, e.getRawY() - downY) < 20) {
-                      startActivity(new Intent(MascotService.this, ChatActivity.class)
-                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      // basılı tut: dans, kısa dokun: sohbet
+                      if (SystemClock.uptimeMillis() - pressed > 500) {
+                        danceUntil = SystemClock.uptimeMillis() + 7200;
+                        speak("Reze dansı!");
+                        handler.removeCallbacks(tick);
+                        handler.postDelayed(tick, 7400);
+                      } else {
+                        startActivity(new Intent(MascotService.this, ChatActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      }
                     }
                     invalidate();
                     break;
@@ -641,6 +736,8 @@ jobs:
           });
 
           const clock = new THREE.Clock();
+          const ACTS = ['wave', 'stretch', 'dance', 'cheer', 'look', 'bow', 'shy', 'reze', 'none'];
+          let rezeStart = -1, act = 'none', actUntil = 0, nextAct = 3, start = 0;
           function bone(name, x, y, z, k) {
             const b = vrm.humanoid.getNormalizedBoneNode(name);
             if (!b) return;
@@ -656,30 +753,90 @@ jobs:
             const k = 1 - Math.exp(-14 * dt);
             const walk = state === 'walk', jump = state === 'jump', sit = state === 'sit', sleep = state === 'sleep';
             const step = walk ? Math.sin(t * 8) : 0;
-            const wave = state === 'idle' && t % 11 < 2.2;
+            // rastgele zamanda rastgele hareket, aynısı art arda gelmez
+            if (t > nextAct) {
+              const others = ACTS.filter((a) => a !== act);
+              act = others[Math.floor(Math.random() * others.length)];
+              start = t;
+              actUntil = t + (act === 'reze' ? 7.2 : 1.8 + Math.random() * 2);
+              nextAct = actUntil + 1 + Math.random() * 3;
+            }
+            const doing = (state === 'idle' || state === 'sit') && t < actUntil ? act : 'none';
+            const held = state === 'held';
+            const reze = state === 'dance' || doing === 'reze';
+            if (!reze) rezeStart = -1; else if (rezeStart < 0) rezeStart = t;
+            const beat = reze ? Math.floor((t - rezeStart) / 0.9) % 4 : -1;
+            const pop = reze ? Math.sin((t - rezeStart) * 7) : 0;
+            const run = state === 'run', slide = state === 'slide', lie = state === 'lie';
+            const u = t - start;
+            const wave = doing === 'wave', dance = doing === 'dance' && !sit, cheer = doing === 'cheer';
             for (const [side, m] of [['left', 1], ['right', -1]]) {
               let leg = -step * m * 0.55, knee = walk ? Math.max(0, Math.cos(t * 8) * m) * 0.9 : 0;
               if (sit) { leg = -1.45; knee = 1.45 + Math.sin(t * 2.5 + m) * 0.25; }
               if (jump) { leg = -0.6; knee = 1.1; }
+              if (run) {
+                const a = Math.sin(t * 13) * m;
+                leg = -a * 0.9 - 0.15;
+                knee = 0.3 + Math.max(0, Math.cos(t * 13) * m) * 1.3;
+              }
+              if (slide) { leg = m === 1 ? -1.1 : 0.35; knee = m === 1 ? 0.15 : 1.2; }
+              if (lie) { leg = m === 1 ? 0 : -0.75; knee = m === 1 ? 0.05 : 1.5 + Math.sin(t * 2) * 0.12; }
               bone(side + 'UpperLeg', leg * s, 0, 0, k);
               bone(side + 'LowerLeg', knee * s, 0, 0, k);
               let arm = -1.25 * m, fore = 0, swing = step * m * 0.5;
               if (jump) arm = -0.3 * m;
               if (wave && side === 'right') { arm = -0.2; fore = -1.6 + Math.sin(t * 10) * 0.45; }
-              bone(side + 'UpperArm', swing * s, 0, arm * s, k);
-              bone(side + 'LowerArm', 0, 0, fore * s, k);
+              if (doing === 'stretch') arm = 1.35 * m;
+              if (cheer) arm = (0.7 + Math.sin(t * 12) * 0.35) * m;
+              if (dance) {
+                arm = (-0.35 + Math.sin(u * 7) * 0.6 * m) * m;
+                knee = Math.max(0, Math.sin(u * 7) * m) * 0.5;
+                leg = -knee * 0.5;
+              }
+              if (doing === 'shy') { swing = 0.45; arm = -1.33 * m; }
+              if (held) {
+                arm = (0.2 + Math.sin(t * 15 + m) * 0.5) * m;
+                leg = Math.sin(t * 13) * m * 0.6;
+                knee = 0.5;
+              }
+              if (run) { arm = -1.2 * m; swing = Math.sin(t * 13) * m * 0.9; fore = -0.5 * m; }
+              if (slide) arm = -0.25 * m;
+              if (lie) { arm = 1.15 * m; fore = 1.9 * m; swing = 0; }
+              let armY = 0, foreY = 0;
+              if (reze) {
+                knee = Math.max(0, pop * m) * 0.45; leg = -knee * 0.5; swing = 0;
+                // 0: eller göz hizasında dürbün, 1: kollar öne, 2: sırayla yukarı, 3: eller yanakta
+                if (beat === 0) { arm = -0.55 * m; armY = -1.15 * m; foreY = -2.1 * m; fore = 0.35 * m; }
+                if (beat === 1) { arm = -0.05 * m; armY = -1.35 * m; fore = 0; foreY = 0; }
+                if (beat === 2) { arm = (pop * m > 0 ? 1.0 : -0.9) * m; fore = (pop * m > 0 ? 0.6 : 0) * m; }
+                if (beat === 3) { arm = -1.0 * m; armY = -0.6 * m; foreY = -2.2 * m; fore = 0.3 * m; }
+              }
+              bone(side + 'UpperArm', swing * s, armY, arm * s, k);
+              bone(side + 'LowerArm', 0, foreY, fore * s, k);
             }
-            bone('spine', Math.sin(t * 2.5) * 0.025 * s, 0, 0, k);
-            bone('head', (sleep ? 0.35 : 0) * s, Math.sin(t * 0.7) * (sleep ? 0 : 0.25), (sleep ? 0.2 : Math.sin(t * 1.1) * 0.06) * s, k);
+            // ağırlığı bir ayaktan diğerine verme
+            const sway = reze ? pop * 0.16 : dance ? Math.sin(u * 7) * 0.14 : Math.sin(t * 0.8) * 0.04;
+            bone('hips', 0, dance ? Math.sin(u * 3.5) * 0.35 : 0, sway * s, k);
+            bone('spine', (run ? 0.28 : slide ? -0.3 : lie ? 0 : doing === 'bow' ? 0.55 : doing === 'stretch' ? -0.2 : Math.sin(t * 2.5) * 0.025) * s, 0, -sway * s, k);
+            const lookY = doing === 'look' ? Math.sin(u * 2.4) * 0.8 : Math.sin(t * 0.7) * 0.2;
+            const tiltZ = reze ? pop * 0.22 : doing === 'shy' ? 0.3 : sleep ? 0.2 : Math.sin(t * 1.1) * 0.07;
+            bone('head', (sleep || doing === 'shy' ? 0.3 : 0) * s, sleep ? 0 : lookY, tiltZ * s, k);
             const face = vrm.expressionManager;
             if (face) {
               face.setValue('blink', sleep || t % 3.4 < 0.14 ? 1 : 0);
-              face.setValue('happy', wave || jump ? 0.7 : 0);
+              face.setValue('happy', wave || jump || dance || cheer || reze ? 0.8 : 0);
+              face.setValue('relaxed', lie || doing === 'stretch' || doing === 'shy' ? 0.7 : 0);
+              face.setValue('surprised', held ? 0.9 : 0);
+              face.setValue('aa', held || cheer ? 0.5 : 0);
             }
-            const yaw = walk || jump ? dir * 1.25 : 0;
+            const yaw = walk || jump || run || slide ? dir * 1.25 : 0;
             root.rotation.y += (yaw - root.rotation.y) * k;
             const down = sit ? -height * 0.2 : walk ? Math.abs(Math.cos(t * 8)) * 0.025 : 0;
-            root.position.y += (down - root.position.y) * k;
+            const lift = lie ? height * 0.09 : down + (run ? Math.abs(Math.cos(t * 13)) * 0.05 : slide ? -height * 0.08 : 0);
+            root.position.y += (lift - root.position.y) * k;
+            // uzanırken gövde yana yatar ve pencereye ortalanır
+            root.rotation.z += ((lie ? -Math.PI / 2 : 0) - root.rotation.z) * k;
+            root.position.x += ((lie ? -height / 2 : 0) - root.position.x) * k;
             vrm.update(dt);
             renderer.render(scene, camera);
           }
@@ -691,11 +848,60 @@ jobs:
           <style>html,body{margin:0;overflow:hidden;background:transparent}canvas{display:block}</style>
           <body><script src="app.js"></script></body>
           EOF
+          cat > app/ks.b64 <<'EOF'
+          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
+          EOF
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
       - run: |
           npm install --no-save three@0.170.0 @pixiv/three-vrm@3.1.0 esbuild@0.23.1
           npx esbuild web/main.js --bundle --minify --outfile=app/src/main/assets/app.js
+      - run: base64 -d app/ks.b64 > app/maskot.keystore
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
